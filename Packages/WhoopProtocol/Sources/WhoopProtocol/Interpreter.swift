@@ -63,8 +63,22 @@ private func readDType(_ f: [UInt8], _ off: Int, _ dtype: String) -> Int? {
     }
 }
 
-private func hexString(_ bytes: ArraySlice<UInt8>) -> String {
-    bytes.map { String(format: "%02x", $0) }.joined()
+/// Lowercase hex digits indexed by nibble. Encoding via this table avoids `String(format: "%02x", …)`,
+/// one of the slowest formatting paths in Swift — and it is otherwise invoked once per byte, for every
+/// decoded frame, making it the dominant per-frame CPU cost on the live stream.
+private let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+/// Encode bytes as lowercase hex with no separators. Byte-for-byte equivalent to the previous
+/// `map { String(format: "%02x", $0) }.joined()`, just without the per-byte formatter overhead.
+@inline(__always)
+private func hexString<C: Collection>(_ bytes: C) -> String where C.Element == UInt8 {
+    var chars = [UInt8]()
+    chars.reserveCapacity(bytes.count * 2)
+    for b in bytes {
+        chars.append(hexDigits[Int(b >> 4)])
+        chars.append(hexDigits[Int(b & 0x0F)])
+    }
+    return String(decoding: chars, as: UTF8.self)
 }
 
 /// Field builder: accumulates annotated fields and a flat parsed dict. Port of Python FB.
@@ -98,7 +112,7 @@ final class FieldBuilder {
 }
 
 public func parseFrame(_ frame: [UInt8]) -> ParsedFrame {
-    let rawHex = frame.map { String(format: "%02x", $0) }.joined()
+    let rawHex = hexString(frame)
     if frame.count < 8 || frame[0] != 0xAA {
         return ParsedFrame(ok: false, typeName: "INVALID/FRAGMENT", seq: nil, cmdName: nil,
                            crcOK: nil, lenBytes: frame.count, rawHex: rawHex,
@@ -178,7 +192,7 @@ public func parseFrame(_ frame: [UInt8], family: DeviceFamily) -> ParsedFrame {
 }
 
 private func parseFrameWhoop5(_ frame: [UInt8]) -> ParsedFrame {
-    let rawHex = frame.map { String(format: "%02x", $0) }.joined()
+    let rawHex = hexString(frame)
     // Minimum whoop5 frame: 8 header bytes + 1 inner (type) + 4 CRC32 trailer.
     if frame.count < 12 || frame[0] != 0xAA {
         return ParsedFrame(ok: false, typeName: "INVALID/FRAGMENT", seq: nil, cmdName: nil,
@@ -668,7 +682,7 @@ private func decodeWhoop5Event(_ frame: [UInt8], fb: FieldBuilder, schema: Schem
 @inline(__always)
 private func hexFrameSlice(_ f: [UInt8], _ start: Int, _ end: Int) -> String {
     guard start >= 0, end <= f.count, start < end else { return "" }
-    return f[start..<end].map { String(format: "%02x", $0) }.joined()
+    return hexString(f[start..<end])
 }
 
 // Post-hook registry (populated in PostHooks.swift by Task B7).
